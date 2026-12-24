@@ -4,10 +4,7 @@ import type { ApiMatch } from "../openligadb/types";
 export const LIVE_ESTIMATE_WINDOW_MS = 3 * 60 * 60 * 1_000;
 
 export type MatchPresentationStatus =
-  | "scheduled"
-  | "live-estimate"
-  | "finished"
-  | "status-unknown";
+  "scheduled" | "live-estimate" | "finished" | "status-unknown";
 
 export type MatchPresentationScore = {
   team1: number | null;

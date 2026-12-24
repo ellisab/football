@@ -71,8 +71,7 @@ export type HomeViewModelTableSection = {
 };
 
 export type HomeViewModelSection =
-  | HomeViewModelRoundSection
-  | HomeViewModelTableSection;
+  HomeViewModelRoundSection | HomeViewModelTableSection;
 
 export type HomeViewModel = {
   resolvedLeague: HomeState["resolvedLeague"];
