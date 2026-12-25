@@ -1,10 +1,5 @@
 import { TeamsView } from "@/features/football/components/teams-view";
-import {
-  collectTeams,
-  getVisibleCompetitions,
-} from "@/features/football/view-utils";
-import { getHomePageData } from "@/features/home/server/get-home-page-data";
-
+import { getTeamDirectory } from "@/features/teams/server/team-directory";
 export const metadata: Metadata = {
   title: "Teams",
   description: "Teams, nächste Spiele und Tabellenkontext.",
@@ -16,8 +11,7 @@ export default async function TeamsPage({
   searchParams: Promise<{ q?: string }>;
 }) {
   const query = await searchParams;
-  const data = await getHomePageData({});
-  const teams = collectTeams(getVisibleCompetitions(data));
+  const teams = await getTeamDirectory();
 
   return <TeamsView teams={teams} query={query.q?.trim() ?? ""} />;
 }

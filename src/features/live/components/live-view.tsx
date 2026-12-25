@@ -4,8 +4,16 @@ import { LiveRefreshController } from "./live-refresh-controller";
 
 export function LiveView({
   initialMatches,
+  initialChecks,
+  initialRetryAt,
+  initialCheckedAt,
+  initialDiscoveryDelayed,
 }: {
   initialMatches: LiveMatchItem[];
+  initialChecks?: Record<string, number>;
+  initialRetryAt?: Record<string, number>;
+  initialCheckedAt: number;
+  initialDiscoveryDelayed: boolean;
 }) {
   return (
     <div className="page-shell match-feed-page live-page">
@@ -16,7 +24,13 @@ export function LiveView({
           description="Spielstände werden pro aktivem Spieltag gemeinsam aktualisiert. Live-Hinweise werden bewusst als Schätzung gekennzeichnet."
         />
 
-        <LiveRefreshController initialMatches={initialMatches} />
+        <LiveRefreshController
+          initialMatches={initialMatches}
+          initialChecks={initialChecks}
+          initialRetryAt={initialRetryAt}
+          initialCheckedAt={initialCheckedAt}
+          initialDiscoveryDelayed={initialDiscoveryDelayed}
+        />
       </div>
     </div>
   );

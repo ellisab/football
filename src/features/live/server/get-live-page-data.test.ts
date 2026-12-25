@@ -139,6 +139,7 @@ test("bootstrap merges a fresh matchday score into schedule matches", async () =
 
   assert.equal(data.matches[0]?.match, updated);
   assert.equal(data.checkedAt, NOW + 500);
+  assert.deepEqual(data.scoreChecks, { "bl1:2026:10": NOW + 500 });
   assert.deepEqual(data.visibleErrors, []);
 });
 
@@ -221,4 +222,19 @@ test("partial and total discovery failures have distinct fallbacks", async () =>
     matches: [],
     visibleErrors: ["OpenLigaDB ist gerade nicht verfügbar"],
   });
+});
+test("an initial provider cooldown is retained independently from healthy matchdays", async () => {
+  const first = match({ id: 1 });
+  const second = match({ id: 2, group: 11 });
+  const data = await getLivePageData({
+    now: () => NOW,
+    loadSchedule: async () => schedule([first, second]),
+    loadMatchday: async ({ group }) => {
+      if (group === 10)
+        throw Object.assign(new Error("limited"), { retryAfterMs: 91250 });
+      return refreshedMatchday({ group, matches: [second.match] });
+    },
+  });
+  assert.deepEqual(data.retryAt, { "bl1:2026:10": NOW + 92000 });
+  assert.deepEqual(data.scoreChecks, { "bl1:2026:11": NOW });
 });

@@ -13,5 +13,14 @@ export default async function LivePage() {
   await connection();
   const data = await getLivePageData();
 
-  return <LiveView initialMatches={data.matches} />;
+  return (
+    <LiveView
+      key={data.checkedAt}
+      initialMatches={data.matches}
+      initialRetryAt={data.retryAt}
+      initialCheckedAt={data.checkedAt}
+      initialChecks={data.scoreChecks}
+      initialDiscoveryDelayed={data.failedLeagues.length > 0}
+    />
+  );
 }

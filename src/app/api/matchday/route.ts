@@ -5,6 +5,8 @@ import {
 import { OPENLIGADB_CACHE_SECONDS } from "@footballleagues/core/openligadb";
 import { type NextRequest, NextResponse } from "next/server";
 
+import { errorHeaders } from "@/features/football/refresh/retry-after";
+
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
 };
@@ -37,7 +39,7 @@ export async function GET(request: NextRequest) {
             ? error.message
             : "Matchday data could not be loaded.",
       },
-      { status, headers: NO_STORE_HEADERS },
+      { status, headers: errorHeaders(error) },
     );
   }
 }

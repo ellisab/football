@@ -9,13 +9,16 @@ import {
   resolveSeasonsFromLeagues,
 } from "@footballleagues/core/leagues";
 import {
+  getMatchKickoffTimestamp,
   isMatchOnBerlinDate,
   parseBerlinDateQuery,
 } from "@footballleagues/core/matches";
 import {
   type ApiLeague,
+  type ApiMatch,
   getAllMatches,
   getAvailableLeagues,
+  getMatchdayResults,
   OPENLIGADB_CACHE_SECONDS,
 } from "@footballleagues/core/openligadb";
 import { getTodayCompetitionMatches } from "@/features/football/view-utils";
@@ -23,15 +26,22 @@ import {
   createWebHomeViewModel,
   type WebHomeViewModel,
 } from "@/features/home/presenter/home-view-model";
+import { isOlderUpdate } from "@/features/live/components/live-polling";
 
 type ScheduleSource = {
   getAvailableLeagues: typeof getAvailableLeagues;
   getAllMatches: typeof getAllMatches;
+  getMatchdayResults?: typeof getMatchdayResults;
 };
 
 export const getTodayPageData = async (
   dateKey: string,
-  source: ScheduleSource = { getAvailableLeagues, getAllMatches },
+  source: ScheduleSource = {
+    getAvailableLeagues,
+    getAllMatches,
+    getMatchdayResults,
+  },
+  now = Date.now(),
 ) => {
   if (!parseBerlinDateQuery(dateKey))
     throw new RangeError("Invalid schedule date");
@@ -68,15 +78,72 @@ export const getTodayPageData = async (
     (request) =>
       source.getAllMatches(request.shortcut, request.season, {
         signal: AbortSignal.timeout(6000),
-        next: { revalidate: OPENLIGADB_CACHE_SECONDS.liveMatchday },
+        next: { revalidate: OPENLIGADB_CACHE_SECONDS.liveSchedule },
       }),
     { concurrency: 3 },
   );
-  const competitions = results.map((result) => {
-    const matches =
-      result.status === "fulfilled"
-        ? result.value.filter((match) => isMatchOnBerlinDate(match, dateKey))
-        : [];
+  // Index only the requested Berlin date. Never put this combined view in a second cache.
+  const day = results.map((result) =>
+    result.status === "fulfilled"
+      ? result.value.filter((match) => isMatchOnBerlinDate(match, dateKey))
+      : [],
+  );
+  const groups = day.flatMap((matches, index) => {
+    const active = new Set<number>();
+    for (const match of matches) {
+      const kickoff = getMatchKickoffTimestamp(match);
+      const group = match.group?.groupOrderID;
+      if (
+        !match.matchIsFinished &&
+        kickoff !== null &&
+        kickoff <= now + 30 * 60_000 &&
+        group &&
+        Number.isSafeInteger(group) &&
+        group > 0
+      )
+        active.add(group);
+    }
+    return [...active].map((group) => ({ index, group }));
+  });
+  const load = source.getMatchdayResults;
+  const overlays = load
+    ? await mapSettledWithConcurrency(
+        groups,
+        ({ index, group }) => {
+          const { shortcut, season } = requests[index];
+          return load(shortcut, season, group, {
+            next: { revalidate: OPENLIGADB_CACHE_SECONDS.liveMatchday },
+            signal: AbortSignal.timeout(6000),
+          });
+        },
+        { concurrency: 3 },
+      )
+    : [];
+  let delayed = false;
+  for (const outcome of overlays) {
+    if (outcome.status === "rejected" || !Array.isArray(outcome.value)) {
+      delayed = true;
+      continue;
+    }
+    const { index, group } = outcome.input;
+    const updated = new Map<number, ApiMatch>();
+    for (const match of outcome.value)
+      if (match.matchID && (match.group?.groupOrderID ?? group) === group)
+        updated.set(match.matchID, match);
+    day[index] = day[index]
+      .map((match) => {
+        if (match.group?.groupOrderID !== group || !match.matchID) return match;
+        const fresh = updated.get(match.matchID);
+        if (!fresh || isOlderUpdate(match, fresh)) {
+          if (!match.matchIsFinished) delayed = true;
+          return match;
+        }
+        return { ...match, ...fresh };
+      })
+      .filter((match) => isMatchOnBerlinDate(match, dateKey));
+  }
+  const competitions = results.map((result, index) => {
+    const matches = day[index];
     return createWebHomeViewModel(
       createHomeState({
         resolvedLeague: result.input.league,
@@ -104,5 +171,9 @@ export const getTodayPageData = async (
         ]
       : [],
   };
+  if (delayed)
+    data.visibleErrors.push(
+      "Einige Live-Spielstände sind gerade nicht verfügbar.",
+    );
   return { data, matches: getTodayCompetitionMatches({ competitions, date }) };
 };

@@ -9,12 +9,14 @@ export function RefreshStatus({
   lastChecked,
   onRefresh,
   pendingMessage,
+  automaticMessage,
 }: {
   isDelayed: boolean;
   isPending: boolean;
   lastChecked: Date | null;
   onRefresh: () => void | Promise<void>;
   pendingMessage: string;
+  automaticMessage?: string;
 }) {
   const checkedTime = lastChecked?.toLocaleTimeString("de-DE", {
     hour: "2-digit",
@@ -32,7 +34,8 @@ export function RefreshStatus({
               : "Datenquelle verzögert. Der letzte bekannte Stand wird angezeigt."
             : checkedTime
               ? `Zuletzt geprüft um ${checkedTime} Uhr.`
-              : `Automatische Aktualisierung alle ${REFRESH_INTERVAL_MS / 1_000} Sekunden, solange der Tab sichtbar ist.`}
+              : (automaticMessage ??
+                `Automatische Aktualisierung alle ${REFRESH_INTERVAL_MS / 1_000} Sekunden, solange der Tab sichtbar ist.`)}
       </p>
       <button
         type="button"

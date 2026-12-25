@@ -9,6 +9,8 @@ import {
 } from "@/features/football/competition-meta";
 import { getHomePageData } from "@/features/home/server/get-home-page-data";
 
+import { loadStandingsPlan } from "@/features/standings/server/standings-plan";
+
 const MATCHDAY_REQUEST_TIMEOUT_MS = 6_000;
 
 export async function generateMetadata({
@@ -70,6 +72,7 @@ export default async function CompetitionPage({
   const league = getLeagueKeyFromSlug(slug);
   if (!league) notFound();
 
+  const checkedAt = Date.now();
   const data = await getHomePageData({
     league,
     season: query.season,
@@ -123,6 +126,15 @@ export default async function CompetitionPage({
   return (
     <CompetitionView
       competition={data}
+      standingsPlan={
+        view === "standings" && data.hasTable
+          ? await loadStandingsPlan(
+              data.resolvedLeague,
+              data.resolvedSeason,
+              checkedAt,
+            )
+          : undefined
+      }
       currentMatchday={currentMatchday}
       matches={matches}
       matchdayError={matchdayError}

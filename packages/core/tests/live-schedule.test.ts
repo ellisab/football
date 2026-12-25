@@ -322,3 +322,16 @@ test("getLiveSchedule falls back to canonical shortcuts when metadata is unavail
   assert.deepEqual(result.failedLeagues, []);
   assert.deepEqual(shortcuts.sort(), ["bl1", "bl2", "dfb", "nla", "ucl"]);
 });
+
+test("every imminent match is tracked even when the preview only displays five", async () => {
+  const dataSource = createDataSource({
+    getAllMatches: async (shortcut) =>
+      shortcut === "bl1"
+        ? Array.from({ length: 10 }, (_, i) =>
+            createMatch({ id: i + 1, offsetMinutes: i === 9 ? 31 : 30 }),
+          )
+        : [],
+  });
+  const result = await getLiveSchedule({ dataSource, now: NOW });
+  assert.equal(result.matches.length, 9);
+});

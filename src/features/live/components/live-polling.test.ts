@@ -3,6 +3,8 @@ import test from "node:test";
 import type { ApiMatch } from "@footballleagues/core/openligadb";
 import {
   getPollingScopes,
+  hasMissingScore,
+  isRecentCheck,
   type LiveMatchItem,
   type LiveMatchScope,
   mergeLiveDiscovery,
@@ -152,7 +154,12 @@ test("live discovery replaces candidates while preserving fresher local scores",
     matchIsFinished: false,
   });
 
-  const merged = mergeLiveDiscovery([current, removed], [rediscovered, added]);
+  const merged = mergeLiveDiscovery(
+    [current, removed],
+    [rediscovered, added],
+    [],
+    Date.parse("2026-07-22T18:15:00Z"),
+  );
 
   assert.deepEqual(
     merged.map((entry) => entry.match.matchID),
@@ -239,11 +246,99 @@ test("partial discovery retains candidates from failed competitions", () => {
     matchIsFinished: false,
   });
 
-  const merged = mergeLiveDiscovery([removed, retained], [discovered], ["bl2"]);
+  const merged = mergeLiveDiscovery(
+    [removed, retained],
+    [discovered],
+    ["bl2"],
+    Date.parse("2026-07-22T18:15:00Z"),
+  );
 
   assert.deepEqual(
     merged.map((entry) => entry.match.matchID),
     [200, 300],
   );
   assert.equal(merged[0], retained);
+});
+test("only just-assembled successful scopes suppress a duplicate start", () => {
+  assert.ok(isRecentCheck(9999, 10000));
+  for (const time of [undefined, 0, 5000, 10001])
+    assert.equal(isRecentCheck(time, 10000), false);
+});
+
+test("extra time and overdue games survive discovery until the final is confirmed", () => {
+  const now = Date.parse("2026-07-22T18:00:00Z");
+  const original = item({
+    matchID: 1,
+    matchDateTimeUTC: "2026-07-22T10:00:00Z",
+    matchIsFinished: false,
+  });
+  const retained = mergeLiveDiscovery([original], [], [], now);
+  assert.deepEqual(getPollingScopes(retained, new Date(now)), [scope]);
+  const settled = mergeMatchdayPayload(retained, {
+    resolvedLeague: "bl1",
+    resolvedSeason: 2025,
+    checkedAt: now,
+    group: { groupOrderID: 10 },
+    matches: [{ matchID: 1, matchIsFinished: true }],
+    compact: true,
+  });
+  assert.equal(getPollingScopes(settled, new Date(now)).length, 0);
+  assert.equal(mergeLiveDiscovery(settled, [], [], now).length, 0);
+});
+
+test("rescheduled kickoffs change eligibility without overwriting a local score", () => {
+  const now = Date.parse("2026-07-22T18:00:00Z");
+  const current = item({
+    matchID: 1,
+    matchDateTimeUTC: "2026-07-22T17:00:00Z",
+    goals: [{ scoreTeam1: 1, scoreTeam2: 0 }],
+  });
+  const delayed = item({
+    matchID: 1,
+    matchDateTimeUTC: "2026-07-22T19:00:00Z",
+  });
+  const matches = mergeLiveDiscovery([current], [delayed], [], now);
+  assert.equal(matches[0].match.goals?.length, 1);
+  assert.equal(getPollingScopes(matches, new Date(now)).length, 0);
+  assert.equal(getPollingScopes(matches, new Date(now + 1800000)).length, 1);
+});
+
+test("stale updates and missing results cannot erase a goal, newer corrections can", () => {
+  const now = Date.parse("2026-07-22T18:00:00Z");
+  const current = item({
+    matchID: 1,
+    matchDateTimeUTC: "2026-07-22T17:00:00Z",
+    lastUpdateDateTime: new Date(now).toISOString(),
+    goals: [{ scoreTeam1: 1, scoreTeam2: 0 }],
+  });
+  const payload = {
+    resolvedLeague: scope.league,
+    resolvedSeason: 2025,
+    group: { groupOrderID: 10 },
+    checkedAt: now,
+    compact: true,
+    matches: [
+      {
+        matchID: 1,
+        lastUpdateDateTime: new Date(now - 1).toISOString(),
+        goals: [],
+      },
+    ],
+  };
+  assert.ok(hasMissingScore([current], { ...payload, matches: [] }, now));
+  assert.ok(hasMissingScore([current], payload, now));
+  assert.equal(mergeMatchdayPayload([current], payload)[0], current);
+  payload.matches[0].lastUpdateDateTime = new Date(now + 1).toISOString();
+  assert.equal(
+    mergeMatchdayPayload([current], payload)[0].match.goals?.length,
+    0,
+  );
+  assert.equal(
+    parseMatchdayPollingPayload({ ...payload, matches: [null] }, scope),
+    undefined,
+  );
+  assert.equal(
+    parseMatchdayPollingPayload({ ...payload, resolvedSeason: 2024 }, scope),
+    undefined,
+  );
 });

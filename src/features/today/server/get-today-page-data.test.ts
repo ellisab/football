@@ -81,3 +81,41 @@ test("a failed feed preserves healthy matches and marks the schedule incomplete"
   assert.equal(result.matches[0]?.match.matchID, 85228);
   assert.match(result.data.visibleErrors[0], /unvollständig/);
 });
+test("day schedules reuse 15-minute fixtures and overlay only active groups at 30 seconds", async () => {
+  const now = Date.parse("2026-10-01T18:45:00Z");
+  const calls: number[] = [];
+  const { matches, data } = await getTodayPageData(
+    "2026-10-01",
+    {
+      getAvailableLeagues: async () => leagues,
+      getAllMatches: async (shortcut, _season, options) => {
+        assert.equal(options?.next?.revalidate, 900);
+        return shortcut === "bl1"
+          ? [1, 2, 3, 4, 5].map((id) => ({
+              matchID: id,
+              group: { groupOrderID: id === 2 ? 1 : id },
+              matchIsFinished: id === 4,
+              matchDateTimeUTC: new Date(
+                now + (id === 5 ? 3600000 : 0),
+              ).toISOString(),
+            }))
+          : [];
+      },
+      getMatchdayResults: async (_shortcut, _season, group, options) => {
+        assert.equal(options?.next?.revalidate, 30);
+        calls.push(group);
+        if (group === 3) throw new Error("offline");
+        return [
+          { matchID: 1, matchIsFinished: true },
+          { matchID: 2, matchDateTimeUTC: "2026-10-02T18:00:00Z" },
+        ];
+      },
+    },
+    now,
+  );
+  assert.deepEqual(calls, [1, 3]);
+  assert.ok(matches.find((x) => x.match.matchID === 1)?.match.matchIsFinished);
+  assert.ok(!matches.some((x) => x.match.matchID === 2));
+  assert.ok(matches.some((x) => x.match.matchID === 3));
+  assert.match(data.visibleErrors.join(" "), /Live-Spielstände/);
+});

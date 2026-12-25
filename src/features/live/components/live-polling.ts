@@ -16,6 +16,7 @@ export type LiveMatchItem = MatchCardItem & {
 };
 
 export type MatchdayPollingPayload = {
+  compact?: boolean;
   checkedAt: number;
   group: { groupOrderID?: number };
   matches: ApiMatch[];
@@ -119,13 +120,59 @@ export const parseMatchdayPollingPayload = (
     value.resolvedLeague !== scope.league ||
     value.resolvedSeason !== scope.season ||
     value.group.groupOrderID !== scope.group ||
-    !Array.isArray(value.matches)
+    !Array.isArray(value.matches) ||
+    !value.matches.every(
+      (match) =>
+        isRecord(match) &&
+        Number.isSafeInteger(match.matchID) &&
+        (match.matchIsFinished === undefined ||
+          typeof match.matchIsFinished === "boolean") &&
+        (match.matchResults === undefined ||
+          (Array.isArray(match.matchResults) &&
+            match.matchResults.every(isRecord))) &&
+        (match.goals === undefined ||
+          (Array.isArray(match.goals) && match.goals.every(isRecord))),
+    )
   ) {
     return undefined;
   }
 
   return value as MatchdayPollingPayload;
 };
+
+export function isOlderUpdate(current: ApiMatch, incoming: ApiMatch) {
+  const prior = Date.parse(current.lastUpdateDateTime ?? "");
+  const next = Date.parse(incoming.lastUpdateDateTime ?? "");
+  // A newer provider correction can lower the score, including after VAR.
+  return (
+    next < prior ||
+    (current.matchIsFinished === true &&
+      incoming.matchIsFinished !== true &&
+      !(next > prior))
+  );
+}
+
+export function hasMissingScore(
+  items: readonly LiveMatchItem[],
+  payload: MatchdayPollingPayload,
+  now: number,
+) {
+  const matches = new Map(payload.matches.map((m) => [m.matchID, m]));
+  return items.some(({ match, scope }) => {
+    if (
+      !scope ||
+      match.matchIsFinished ||
+      scope.league !== payload.resolvedLeague ||
+      scope.season !== payload.resolvedSeason ||
+      scope.group !== payload.group.groupOrderID
+    )
+      return false;
+    const time = getMatchKickoffTimestamp(match);
+    if (time === null || time > now + POLL_BEFORE_KICKOFF_MS) return false;
+    const update = matches.get(match.matchID);
+    return !update || isOlderUpdate(match, update);
+  });
+}
 
 export const mergeMatchdayPayload = (
   items: readonly LiveMatchItem[],
@@ -150,13 +197,17 @@ export const mergeMatchdayPayload = (
     }
 
     const match = matchesById.get(item.match.matchID);
-    return match ? { ...item, match } : item;
+    if (!match || isOlderUpdate(item.match, match)) return item;
+    return {
+      ...item,
+      match: payload.compact ? { ...item.match, ...match } : match,
+    };
   });
 };
 
 const getLiveMatchKey = (item: LiveMatchItem) =>
   typeof item.match.matchID === "number"
-    ? `${item.competitionId}:${item.match.matchID}`
+    ? `${item.competitionId}:${item.scope?.season ?? item.match.leagueSeason ?? ""}:${item.match.matchID}`
     : undefined;
 
 const compareLiveMatchItems = (left: LiveMatchItem, right: LiveMatchItem) => {
@@ -180,6 +231,7 @@ export const mergeLiveDiscovery = (
   currentItems: readonly LiveMatchItem[],
   discoveredItems: readonly LiveMatchItem[],
   failedLeagues: readonly LeagueKey[] = [],
+  now = Date.now(),
 ): LiveMatchItem[] => {
   const currentByKey = new Map(
     currentItems.flatMap((item) => {
@@ -192,12 +244,23 @@ export const mergeLiveDiscovery = (
     const key = getLiveMatchKey(discoveredItem);
     const currentItem = key ? currentByKey.get(key) : undefined;
 
-    return currentItem
-      ? {
-          ...discoveredItem,
-          match: currentItem.match,
-        }
-      : discoveredItem;
+    if (!currentItem) return discoveredItem;
+    const previous = currentItem.match;
+    const incoming = discoveredItem.match;
+    if (isOlderUpdate(previous, incoming)) return currentItem;
+    const kickoff = getMatchKickoffTimestamp(incoming);
+    if (kickoff === null || kickoff === getMatchKickoffTimestamp(previous)) {
+      return { ...discoveredItem, match: previous };
+    }
+    // A rescheduled kickoff must change eligibility without replacing a newer score.
+    return {
+      ...discoveredItem,
+      match: {
+        ...previous,
+        matchDateTimeUTC: incoming.matchDateTimeUTC,
+        matchDateTime: incoming.matchDateTime,
+      },
+    };
   });
 
   const discoveredKeys = new Set(
@@ -210,9 +273,15 @@ export const mergeLiveDiscovery = (
 
   for (const currentItem of currentItems) {
     const key = getLiveMatchKey(currentItem);
+    const kickoff = getMatchKickoffTimestamp(currentItem.match);
+    const unresolved =
+      currentItem.scope &&
+      !currentItem.match.matchIsFinished &&
+      kickoff !== null &&
+      kickoff <= now;
     if (
       isLeagueKey(currentItem.competitionId) &&
-      failedLeagueSet.has(currentItem.competitionId) &&
+      (failedLeagueSet.has(currentItem.competitionId) || unresolved) &&
       (!key || !discoveredKeys.has(key))
     ) {
       mergedItems.push(currentItem);
@@ -221,3 +290,7 @@ export const mergeLiveDiscovery = (
 
   return mergedItems.sort(compareLiveMatchItems);
 };
+
+// This is a duplicate-request guard, not a provider freshness timestamp.
+export const isRecentCheck = (checkedAt: number | undefined, now: number) =>
+  checkedAt !== undefined && now >= checkedAt && now - checkedAt < 5000;

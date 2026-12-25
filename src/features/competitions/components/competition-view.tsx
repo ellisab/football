@@ -18,10 +18,11 @@ import {
 } from "@/features/football/view-utils";
 import type { WebCompetitionViewModel } from "@/features/home/presenter/home-view-model";
 import { StandingsRefreshController } from "@/features/standings/components/standings-refresh-controller";
+import type { StandingsPlan } from "@/features/standings/server/standings-plan";
 import { buildCompetitionHref } from "../competition-href";
 import { MatchdayNavigator } from "./matchday-navigator";
-
 export function CompetitionView({
+  standingsPlan,
   competition,
   currentMatchday,
   matches,
@@ -31,6 +32,7 @@ export function CompetitionView({
   view,
 }: {
   competition: WebCompetitionViewModel;
+  standingsPlan?: StandingsPlan;
   currentMatchday?: number;
   matches: ApiMatch[];
   matchdayError?: string;
@@ -255,6 +257,12 @@ export function CompetitionView({
             />
             {table.length > 0 ? (
               <StandingsRefreshController
+                key={[
+                  competition.resolvedLeague,
+                  competition.resolvedSeason,
+                  standingsPlan?.checkedAt,
+                ].join(":")}
+                initialPlan={standingsPlan}
                 initialTable={table}
                 league={competition.resolvedLeague}
                 season={competition.resolvedSeason}

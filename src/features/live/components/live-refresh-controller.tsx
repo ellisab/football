@@ -1,69 +1,77 @@
 "use client";
 
 import { Satellite } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { MatchCardList } from "@/features/football/components/match-card-list";
 import {
   EmptyState,
   SectionHeading,
 } from "@/features/football/components/product-ui";
 import { RefreshStatus } from "@/features/football/refresh/refresh-status";
+import { retryDeadline } from "@/features/football/refresh/retry-after";
 import { useVisibleRefresh } from "@/features/football/refresh/use-visible-refresh";
 import { getMatchStatus } from "@/features/football/view-utils";
 import {
   getPollingScopes,
   getScopeKey,
+  hasMissingScore,
+  isRecentCheck,
   type LiveMatchItem,
   mergeLiveDiscovery,
   mergeMatchdayPayload,
   parseLiveDiscoveryPayload,
-  parseMatchdayPollingPayload,
 } from "./live-polling";
+import { fetchScores } from "./score-batch";
 
 const DISCOVERY_INTERVAL_MS = 5 * 60_000;
 const DISCOVERY_RETRY_MS = 60_000;
 
-const getRetryAtFromResponse = (response: Response) => {
-  const retryAfter = Number.parseFloat(
-    response.headers.get("retry-after") ?? "",
-  );
-  return Number.isFinite(retryAfter) && retryAfter > 0
-    ? Date.now() + retryAfter * 1_000
-    : undefined;
-};
-
 export function LiveRefreshController({
   initialMatches,
+  initialChecks,
+  initialRetryAt,
+  initialCheckedAt,
+  initialDiscoveryDelayed,
 }: {
   initialMatches: LiveMatchItem[];
+  initialChecks?: Record<string, number>;
+  initialRetryAt?: Record<string, number>;
+  initialCheckedAt: number;
+  initialDiscoveryDelayed: boolean;
 }) {
   const [items, setItems] = useState(initialMatches);
   const [pendingKind, setPendingKind] = useState<"discovery" | "scores" | null>(
     null,
   );
-  const [isDiscoveryDelayed, setIsDiscoveryDelayed] = useState(false);
+  const [isDiscoveryDelayed, setIsDiscoveryDelayed] = useState(
+    initialDiscoveryDelayed,
+  );
   const [isScoreDelayed, setIsScoreDelayed] = useState(false);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
   const itemsRef = useRef(items);
   const activeRequest = useRef<AbortController | null>(null);
   const nextDiscoveryAt = useRef(Number.POSITIVE_INFINITY);
-  const retryAtByScope = useRef(new Map<string, number>());
+  const retryAtByScope = useRef(
+    new Map<string, number>(Object.entries(initialRetryAt ?? {})),
+  );
 
-  useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
-
-  const refreshScores = useCallback(async () => {
+  const refreshScores = useCallback(async (checks?: Record<string, number>) => {
     if (activeRequest.current) return;
 
     const now = new Date();
-    const scopes = getPollingScopes(itemsRef.current, now).filter(
+    const active = getPollingScopes(itemsRef.current, now);
+    const cooling = active.some(
       (scope) =>
+        (retryAtByScope.current.get(getScopeKey(scope)) ?? 0) > now.getTime(),
+    );
+    const scopes = active.filter(
+      (scope) =>
+        !isRecentCheck(checks?.[getScopeKey(scope)], now.getTime()) &&
         (retryAtByScope.current.get(getScopeKey(scope)) ?? 0) <= now.getTime(),
     );
 
     if (scopes.length === 0) {
-      setIsScoreDelayed(false);
+      setIsScoreDelayed(cooling);
       return;
     }
 
@@ -72,47 +80,29 @@ export function LiveRefreshController({
     setPendingKind("scores");
 
     try {
-      const results = await Promise.allSettled(
-        scopes.map(async (scope) => {
-          const query = new URLSearchParams({
-            group: String(scope.group),
-            league: scope.league,
-            season: String(scope.season),
-          });
-          const response = await fetch(`/api/matchday?${query}`, {
-            headers: { Accept: "application/json" },
-            signal: controller.signal,
-          });
-
-          if (!response.ok) {
-            const retryAt = getRetryAtFromResponse(response);
-            if (retryAt) {
-              retryAtByScope.current.set(getScopeKey(scope), retryAt);
-            }
-            throw new Error(`Matchday refresh failed (${response.status})`);
-          }
-
-          const payload = parseMatchdayPollingPayload(
-            await response.json(),
-            scope,
-          );
-          if (!payload) throw new Error("Unexpected matchday response");
-
-          return payload;
-        }),
+      const results = await fetchScores(scopes, controller.signal);
+      if (controller.signal.aborted) return;
+      for (const { scope, retryAt } of results) {
+        const key = getScopeKey(scope);
+        if (retryAt) retryAtByScope.current.set(key, retryAt);
+        else retryAtByScope.current.delete(key);
+      }
+      const payloads = results.flatMap(({ payload }) =>
+        payload ? [payload] : [],
       );
-      const payloads = results.flatMap((result) =>
-        result.status === "fulfilled" ? [result.value] : [],
-      );
-      const failed = results.some((result) => result.status === "rejected");
+      const failed =
+        cooling ||
+        payloads.length !== scopes.length ||
+        payloads.some((payload) =>
+          hasMissingScore(itemsRef.current, payload, now.getTime()),
+        );
 
       if (payloads.length > 0) {
-        setItems((current) =>
-          payloads.reduce(
-            (merged, payload) => mergeMatchdayPayload(merged, payload),
-            current,
-          ),
+        itemsRef.current = payloads.reduce(
+          (merged, payload) => mergeMatchdayPayload(merged, payload),
+          itemsRef.current,
         );
+        setItems(itemsRef.current);
 
         const checkedAt = Math.max(
           ...payloads.map((payload) => payload.checkedAt),
@@ -126,8 +116,10 @@ export function LiveRefreshController({
 
       setIsScoreDelayed(failed);
     } finally {
-      activeRequest.current = null;
-      setPendingKind(null);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setPendingKind(null);
+      }
     }
   }, []);
 
@@ -146,11 +138,13 @@ export function LiveRefreshController({
 
       if (!response.ok) {
         nextDiscoveryAt.current =
-          getRetryAtFromResponse(response) ?? Date.now() + DISCOVERY_RETRY_MS;
+          retryDeadline(response.headers.get("retry-after")) ??
+          Date.now() + DISCOVERY_RETRY_MS;
         throw new Error(`Live discovery failed (${response.status})`);
       }
 
       const payload = parseLiveDiscoveryPayload(await response.json());
+      if (controller.signal.aborted) return;
       if (!payload) throw new Error("Unexpected live discovery response");
 
       const mergedItems = mergeLiveDiscovery(
@@ -160,11 +154,7 @@ export function LiveRefreshController({
       );
       itemsRef.current = mergedItems;
       setItems(mergedItems);
-      setLastChecked((current) =>
-        current && current.getTime() > payload.checkedAt
-          ? current
-          : new Date(payload.checkedAt),
-      );
+
       setIsDiscoveryDelayed(payload.visibleErrors.length > 0);
       nextDiscoveryAt.current =
         Date.now() +
@@ -180,23 +170,36 @@ export function LiveRefreshController({
         );
       }
     } finally {
-      activeRequest.current = null;
-      setPendingKind(null);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        setPendingKind(null);
+      }
     }
+    return !controller.signal.aborted;
   }, []);
 
   const runScheduledRefresh = useCallback(async () => {
     if (Date.now() >= nextDiscoveryAt.current) {
-      await refreshDiscovery();
+      const continued = await refreshDiscovery();
+      if (!continued || document.visibilityState !== "visible") return;
     }
 
     await refreshScores();
   }, [refreshDiscovery, refreshScores]);
 
   const startRefresh = useCallback(() => {
-    nextDiscoveryAt.current = Date.now() + DISCOVERY_INTERVAL_MS;
-    return refreshScores();
-  }, [refreshScores]);
+    nextDiscoveryAt.current =
+      Math.min(initialCheckedAt, Date.now()) +
+      (initialDiscoveryDelayed ? DISCOVERY_RETRY_MS : DISCOVERY_INTERVAL_MS);
+    if (nextDiscoveryAt.current <= Date.now()) return runScheduledRefresh();
+    return refreshScores(initialChecks);
+  }, [
+    refreshScores,
+    initialChecks,
+    initialDiscoveryDelayed,
+    initialCheckedAt,
+    runScheduledRefresh,
+  ]);
 
   useVisibleRefresh({
     activeRequest,
@@ -206,17 +209,20 @@ export function LiveRefreshController({
 
   const isDelayed = isDiscoveryDelayed || isScoreDelayed;
   const isPending = pendingKind !== null;
-  const live = useMemo(
-    () => items.filter((item) => getMatchStatus(item.match) === "live"),
-    [items],
+  const now = new Date();
+  const live = items.filter(
+    (item) => getMatchStatus(item.match, now) === "live",
   );
-  const upcoming = useMemo(
-    () =>
-      items
-        .filter((item) => getMatchStatus(item.match) === "upcoming")
-        .slice(0, 5),
-    [items],
+  const overdue = items.filter(
+    (item) =>
+      item.scope &&
+      getMatchStatus(item.match, now) === "unknown" &&
+      getPollingScopes([item], now).length > 0,
   );
+  const completed = items.filter((item) => item.match.matchIsFinished);
+  const upcoming = items
+    .filter((item) => getMatchStatus(item.match, now) === "upcoming")
+    .slice(0, 5);
 
   return (
     <>
@@ -245,7 +251,7 @@ export function LiveRefreshController({
           />
           <MatchCardList matches={live} />
         </section>
-      ) : (
+      ) : overdue.length || completed.length ? null : (
         <EmptyState
           title="Gerade kein Live-Hinweis"
           description="Im geladenen Ausschnitt liegt keine unbeendete Partie im Live-Schätzfenster. Die nächsten geplanten Spiele stehen direkt darunter."
@@ -255,6 +261,26 @@ export function LiveRefreshController({
         />
       )}
 
+      {overdue.length > 0 && (
+        <section className="content-section mt-9">
+          <SectionHeading
+            title="Ergebnis noch offen"
+            count={overdue.length}
+            description="Der Anbieter hat das Spielende noch nicht bestätigt."
+          />
+          <MatchCardList matches={overdue} />
+        </section>
+      )}
+      {completed.length > 0 && (
+        <section className="content-section mt-9">
+          <SectionHeading
+            title="Gerade beendet"
+            count={completed.length}
+            description="Endstände seit der letzten Spielplanaktualisierung."
+          />
+          <MatchCardList matches={completed} />
+        </section>
+      )}
       {upcoming.length > 0 ? (
         <section className="content-section mt-9">
           <SectionHeading

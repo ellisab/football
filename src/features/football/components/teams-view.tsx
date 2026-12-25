@@ -10,9 +10,10 @@ import {
 import { SearchField } from "@/features/football/components/search-field";
 import type { TeamSummary } from "@/features/football/view-utils";
 import { TeamBadge } from "@/features/teams/components/team-badge";
+import type { DirectoryEntry } from "@/features/teams/server/team-directory";
 import { normalizeDirectoryText } from "../normalize-directory-text";
 
-function TeamCard({ team }: { team: TeamSummary }) {
+function TeamCard({ team }: { team: DirectoryEntry }) {
   return (
     <article className="team-card">
       <div className="flex min-w-0 items-center gap-3">
@@ -51,7 +52,7 @@ function TeamCard({ team }: { team: TeamSummary }) {
           Punkte
         </span>
         <span>
-          <strong>{team.nextMatch ? "Geplant" : "–"}</strong>
+          <strong>{team.hasNextMatch ? "Geplant" : "–"}</strong>
           Nächstes Spiel
         </span>
       </div>
@@ -68,7 +69,7 @@ export function TeamsView({
   teams,
 }: {
   query?: string;
-  teams: TeamSummary[];
+  teams: DirectoryEntry[];
 }) {
   const normalizedQuery = normalizeDirectoryText(query);
   const filtered = normalizedQuery

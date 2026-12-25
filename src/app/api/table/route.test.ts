@@ -85,3 +85,30 @@ test("/api/table rejects invalid leagues without loading data", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+test("only canonical confirmed archived tables are eligible for CDN reuse", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const path = new URL(input).pathname;
+    if (path === "/getavailableleagues")
+      return jsonResponse([
+        {
+          leagueName: "Bundesliga",
+          leagueSeason: 2020,
+          leagueShortcut: "bl1",
+          sport: { sportName: "Fußball" },
+        },
+      ]);
+    if (path === "/getbltable/bl1/2020")
+      return jsonResponse([{ teamName: "Club" }]);
+    if (path === "/getmatchdata/bl1/2020")
+      return jsonResponse([
+        { matchDateTimeUTC: "2020-11-01T17:00:00Z", matchIsFinished: true },
+      ]);
+    return jsonResponse({}, 404);
+  });
+  const base = "http://localhost/api/table?league=bl1&season=2020&schedule=1";
+  const response = await GET(new NextRequest(base));
+  assert.equal((await response.json()).plan.mode, "archive");
+  assert.match(response.headers.get("cache-control") ?? "", /s-maxage=3600/);
+  const other = await GET(new NextRequest(`${base}&extra=1`));
+  assert.match(other.headers.get("cache-control") ?? "", /no-store/);
+});

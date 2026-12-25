@@ -27,6 +27,7 @@ const LIVE_LOOKBACK_MS = 6 * 60 * 60 * 1_000;
 const LIVE_SCHEDULE_CONCURRENCY = 3;
 const LIVE_SCHEDULE_REQUEST_TIMEOUT_MS = 6_000;
 const UPCOMING_MATCH_LIMIT = 5;
+const IMMINENT_MS = 30 * 60_000;
 
 type CompetitionRequest = {
   league: LeagueKey;
@@ -244,7 +245,11 @@ const selectScheduleMatches = ({
   );
   const upcoming = uniqueCandidates
     .filter(({ kickoffTimestamp }) => kickoffTimestamp > nowTimestamp)
-    .slice(0, UPCOMING_MATCH_LIMIT);
+    .filter(
+      ({ kickoffTimestamp }, index) =>
+        index < UPCOMING_MATCH_LIMIT ||
+        kickoffTimestamp <= nowTimestamp + IMMINENT_MS,
+    );
 
   return [...recentlyStarted, ...upcoming]
     .sort(compareCandidates)

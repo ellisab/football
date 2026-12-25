@@ -3,6 +3,8 @@ import {
   TableSnapshotError,
 } from "@footballleagues/core/home";
 import { type NextRequest, NextResponse } from "next/server";
+import { errorHeaders } from "@/features/football/refresh/retry-after";
+import { loadStandingsPlan } from "@/features/standings/server/standings-plan";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
@@ -17,7 +19,27 @@ export async function GET(request: NextRequest) {
   try {
     const snapshot = await getTableSnapshot(params);
 
-    return NextResponse.json(snapshot, { headers: NO_STORE_HEADERS });
+    const plan =
+      request.nextUrl.searchParams.get("schedule") === "1"
+        ? await loadStandingsPlan(
+            snapshot.resolvedLeague,
+            snapshot.resolvedSeason,
+            snapshot.checkedAt,
+            snapshot.effectiveShortcut,
+          )
+        : undefined;
+    return NextResponse.json(
+      { ...snapshot, plan },
+      {
+        headers:
+          plan?.mode === "archive" &&
+          snapshot.table.length > 0 &&
+          request.nextUrl.search ===
+            `?league=${snapshot.resolvedLeague}&season=${snapshot.resolvedSeason}&schedule=1`
+            ? { "Cache-Control": "public, max-age=0, s-maxage=3600" }
+            : NO_STORE_HEADERS,
+      },
+    );
   } catch (error) {
     const status =
       error instanceof TableSnapshotError
@@ -31,7 +53,7 @@ export async function GET(request: NextRequest) {
             ? error.message
             : "Table data could not be loaded.",
       },
-      { status, headers: NO_STORE_HEADERS },
+      { status, headers: errorHeaders(error) },
     );
   }
 }

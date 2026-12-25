@@ -10,8 +10,11 @@ import {
 } from "@footballleagues/core/live";
 import { OPENLIGADB_CACHE_SECONDS } from "@footballleagues/core/openligadb";
 import { getCompetitionMeta } from "@/features/football/competition-meta";
+import { retrySeconds } from "@/features/football/refresh/retry-after";
 import {
   getPollingScopes,
+  getScopeKey,
+  hasMissingScore,
   type LiveMatchItem,
   type LiveMatchScope,
   mergeMatchdayPayload,
@@ -32,6 +35,8 @@ type LoadMatchday = (params: {
 }) => Promise<MatchdaySnapshot>;
 
 export type LivePageData = {
+  scoreChecks?: Record<string, number>;
+  retryAt?: Record<string, number>;
   checkedAt: number;
   failedLeagues: LeagueKey[];
   matches: LiveMatchItem[];
@@ -152,15 +157,30 @@ export const getLivePageData = async ({
   const visibleErrors = [...discovery.visibleErrors];
   const scopes = getPollingScopes(matches, new Date(now()));
   const outcomes = await refreshMatchdays(scopes, loadMatchday);
+  const scoreChecks: Record<string, number> = {};
+  const retryAt: Record<string, number> = {};
   let checkedAt = discovery.checkedAt;
   let refreshFailed = false;
 
   for (const outcome of outcomes) {
     if (outcome.status === "rejected") {
+      const seconds = retrySeconds(outcome.reason);
+      if (seconds) retryAt[getScopeKey(outcome.input)] = now() + seconds * 1000;
       refreshFailed = true;
       continue;
     }
 
+    const key = getScopeKey(outcome.input);
+    if (
+      outcome.value.resolvedLeague !== outcome.input.league ||
+      outcome.value.resolvedSeason !== outcome.input.season ||
+      outcome.value.group.groupOrderID !== outcome.input.group
+    ) {
+      refreshFailed = true;
+      continue;
+    }
+    if (!hasMissingScore(matches, outcome.value, now()))
+      scoreChecks[key] = outcome.value.checkedAt;
     matches = mergeMatchdayPayload(matches, outcome.value);
     checkedAt = Math.max(checkedAt, outcome.value.checkedAt);
   }
@@ -169,6 +189,8 @@ export const getLivePageData = async ({
 
   return {
     checkedAt,
+    ...(scopes.length ? { scoreChecks } : {}),
+    ...(Object.keys(retryAt).length ? { retryAt } : {}),
     failedLeagues: discovery.failedLeagues,
     matches,
     visibleErrors,

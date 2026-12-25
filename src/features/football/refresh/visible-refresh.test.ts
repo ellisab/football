@@ -2,67 +2,90 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { REFRESH_INTERVAL_MS, scheduleVisibleRefresh } from "./visible-refresh";
 
-test("visible refresh polls every 45 seconds, pauses when hidden, and removes its timer and listener", () => {
-  const originalDocument = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "document",
-  );
-  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-  const document = Object.assign(new EventTarget(), {
-    visibilityState: "visible",
+test("hidden starts wait, visible ticks use 45s, rapid toggles coalesce and teardown cancels", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.defineProperties(globalThis, {
+    document: { configurable: true, value: doc },
+    window: { configurable: true, value: globalThis },
   });
-  const timers = new Map<number, () => void>();
-  let intervalMs = 0;
-  let calls = 0;
-  let stop: (() => void) | undefined;
-
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: document,
-  });
-  Object.defineProperty(globalThis, "window", {
-    configurable: true,
-    value: {
-      setInterval(callback: () => void, delay: number) {
-        intervalMs = delay;
-        timers.set(1, callback);
-        return 1;
-      },
-      clearInterval(id: number) {
-        timers.delete(id);
-      },
+  const calls: string[] = [];
+  const setVisible = async (visible: boolean) => {
+    doc.visibilityState = visible ? "visible" : "hidden";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await Promise.resolve();
+  };
+  const stop = scheduleVisibleRefresh(
+    () => {
+      calls.push("tick");
     },
-  });
-
+    () => {
+      calls.push("start");
+    },
+  );
   try {
-    stop = scheduleVisibleRefresh(() => {
-      calls += 1;
-    });
-    assert.equal(intervalMs, 45_000);
-    assert.equal(intervalMs, REFRESH_INTERVAL_MS);
-    timers.get(1)?.();
-    assert.equal(calls, 1);
-
-    document.visibilityState = "hidden";
-    timers.get(1)?.();
-    document.dispatchEvent(new Event("visibilitychange"));
-    assert.equal(calls, 1);
-
-    document.visibilityState = "visible";
-    document.dispatchEvent(new Event("visibilitychange"));
-    assert.equal(calls, 2);
-
+    assert.equal(calls.length, 0);
+    await setVisible(true);
+    assert.deepEqual(calls, ["start"]);
+    assert.equal(REFRESH_INTERVAL_MS, 45000);
+    t.mock.timers.tick(45000);
+    await Promise.resolve();
+    assert.deepEqual(calls, ["start", "tick"]);
+    await setVisible(false);
+    await setVisible(true);
+    assert.equal(calls.length, 2);
+    await setVisible(false);
+    t.mock.timers.tick(90000);
+    assert.equal(calls.length, 2);
+    await setVisible(true);
+    assert.equal(calls.length, 3);
     stop();
-    assert.equal(timers.size, 0);
-    document.dispatchEvent(new Event("visibilitychange"));
-    assert.equal(calls, 2);
+    t.mock.timers.tick(90000);
+    await setVisible(true);
+    assert.equal(calls.length, 3);
   } finally {
-    stop?.();
-    if (originalDocument)
-      Object.defineProperty(globalThis, "document", originalDocument);
-    else Reflect.deleteProperty(globalThis, "document");
-    if (originalWindow)
-      Object.defineProperty(globalThis, "window", originalWindow);
-    else Reflect.deleteProperty(globalThis, "window");
+    stop();
+    for (const key of ["window", "document"]) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test("quiet standings wake early for kickoff and stop at completion", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.defineProperties(globalThis, {
+    document: { configurable: true, value: doc },
+    window: { configurable: true, value: globalThis },
+  });
+  let deadline: number | null = Date.now() + 120000;
+  const calls: number[] = [];
+  const stop = scheduleVisibleRefresh(
+    () => {
+      calls.push(Date.now());
+      deadline = calls.length === 1 ? Date.now() + 45000 : null;
+    },
+    () => {},
+    () => deadline,
+  );
+  try {
+    await Promise.resolve();
+    t.mock.timers.tick(119999);
+    assert.equal(calls.length, 0);
+    t.mock.timers.tick(1);
+    await Promise.resolve();
+    t.mock.timers.tick(45000);
+    await Promise.resolve();
+    t.mock.timers.tick(600000);
+    assert.deepEqual(calls, [220000, 265000]);
+  } finally {
+    stop();
+    for (const key of ["window", "document"]) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
   }
 });
